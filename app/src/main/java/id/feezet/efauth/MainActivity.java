@@ -912,7 +912,7 @@ public class MainActivity extends AppCompatActivity {
         new ActivityResultContracts.OpenDocument(), uri -> {
             if (uri == null) return;
             pendingTar = uri;
-            pickTarDestination.launch(null);
+            launchTarDestination();
         });
     private final ActivityResultLauncher<Uri> pickTarDestination = registerForActivityResult(
         new ActivityResultContracts.OpenDocumentTree(), uri -> {
@@ -930,6 +930,10 @@ public class MainActivity extends AppCompatActivity {
                 .setNegativeButton("Batal", null)
                 .setPositiveButton("Import", (d,w) -> importTarResources(archive, root)).show();
         });
+
+    private void launchTarDestination() {
+        pickTarDestination.launch(null);
+    }
 
     private void openTarImport() {
         if (tarImportRunning) return;
