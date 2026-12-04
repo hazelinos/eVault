@@ -486,6 +486,7 @@ public class MainActivity extends AppCompatActivity {
         settings.addView(menuButton("Setup", "Konfigurasi data eFootball.", "settings", true, v -> openSetup()), spacedLp(dp(24)));
         settings.addView(menuButton("Delay masuk eFootball", "Jeda antar akun Auto Login.", "auto", false, v -> openDelaySettings()), spacedLp(dp(16)));
         settings.addView(menuButton("Webhook", "Notifikasi dan integrasi Discord.", "settings", false, v -> showDiscordWebhookDialog()), spacedLp(dp(16)));
+        settings.addView(menuButton("Import TAR", "Fusion resource clone melalui SAF.", "settings", false, v -> openTarImport()), spacedLp(dp(16)));
         settings.addView(menuButton("Tentang eVault", "Versi dan informasi aplikasi.", "info", false, v -> openAbout()), spacedLp(dp(16)));
         settingsScreen = pageScroll(settings);
         settingsScreen.setTag("settings");
@@ -904,6 +905,114 @@ public class MainActivity extends AppCompatActivity {
         if (side == 0) lp.rightMargin = gap; else lp.leftMargin = gap;
         return lp;
     }
+
+    private Uri pendingTar;
+    private boolean tarImportRunning;
+    private final ActivityResultLauncher<String[]> pickTarArchive = registerForActivityResult(
+        new ActivityResultContracts.OpenDocument(), uri -> {
+            if (uri == null) return;
+            pendingTar = uri;
+            pickTarDestination.launch(null);
+        });
+    private final ActivityResultLauncher<Uri> pickTarDestination = registerForActivityResult(
+        new ActivityResultContracts.OpenDocumentTree(), uri -> {
+            Uri archive = pendingTar;
+            pendingTar = null;
+            if (uri == null || archive == null) return;
+            DocumentFile root = DocumentFile.fromTreeUri(this, uri);
+            if (root == null || !root.isDirectory() || !root.canWrite()
+                    || !"files".equalsIgnoreCase(root.getName())) {
+                updateStatus("Pilih folder files milik clone yang dapat ditulis.");
+                return;
+            }
+            new AlertDialog.Builder(this).setTitle("Import TAR — Fusion")
+                .setMessage("Resource assetpacks akan ditimpa di folder files yang dipilih. Data akun tidak diubah. Tutup game terlebih dahulu.")
+                .setNegativeButton("Batal", null)
+                .setPositiveButton("Import", (d,w) -> importTarResources(archive, root)).show();
+        });
+
+    private void openTarImport() {
+        if (tarImportRunning) return;
+        new AlertDialog.Builder(this).setTitle("Import TAR")
+            .setMessage("Pilih arsip TAR, kemudian folder files milik clone MochiCloner melalui SAF.")
+            .setNegativeButton("Batal", null)
+            .setPositiveButton("Pilih TAR", (d,w) -> pickTarArchive.launch(new String[]{"*/*"})).show();
+    }
+
+    private void importTarResources(Uri archive, DocumentFile root) {
+        if (tarImportRunning) return;
+        tarImportRunning = true;
+        android.app.ProgressDialog progress = new android.app.ProgressDialog(this);
+        progress.setTitle("Import TAR — Fusion");
+        progress.setProgressStyle(android.app.ProgressDialog.STYLE_HORIZONTAL);
+        progress.setMax(100);
+        progress.setCancelable(false);
+        progress.show();
+        uiIoExecutor.execute(() -> {
+            int count = 0;
+            String error = null;
+            try {
+                long size = -1;
+                try (android.os.ParcelFileDescriptor fd = getContentResolver().openFileDescriptor(archive, "r")) {
+                    if (fd != null) size = fd.getStatSize();
+                }
+                final long total = size;
+                runOnUiThread(() -> progress.setIndeterminate(total <= 0));
+                byte[] buffer = new byte[65536];
+                try (InputStream raw = getContentResolver().openInputStream(archive);
+                     org.apache.commons.compress.archivers.tar.TarArchiveInputStream tar =
+                        new org.apache.commons.compress.archivers.tar.TarArchiveInputStream(raw)) {
+                    org.apache.commons.compress.archivers.tar.TarArchiveEntry entry;
+                    int last = -1;
+                    while ((entry = tar.getNextTarEntry()) != null) {
+                        String name = entry.getName();
+                        if (name.startsWith("/") || name.indexOf('\\') >= 0 || name.indexOf(':') >= 0) throw new java.io.IOException("Path TAR tidak valid");
+                        String[] parts = name.split("/");
+                        for (String part : parts) if ("..".equals(part) || ".".equals(part)) throw new java.io.IOException("Path TAR tidak valid");
+                        int start = -1;
+                        for (int i=0;i+1<parts.length;i++) if ("files".equals(parts[i]) && ("assetpacks".equals(parts[i+1]) || "assetpack".equals(parts[i+1]))) { start=i+1; break; }
+                        if (start < 0 || (!entry.isDirectory() && !entry.isFile()) || entry.isSymbolicLink() || entry.isLink()) continue;
+                        DocumentFile parent = root;
+                        int end = entry.isDirectory() ? parts.length : parts.length-1;
+                        for (int i=start;i<end;i++) {
+                            if (parts[i].isEmpty()) throw new java.io.IOException("Path kosong");
+                            DocumentFile child = parent.findFile(parts[i]);
+                            if (child == null) child = parent.createDirectory(parts[i]);
+                            if (child == null || !child.isDirectory()) throw new java.io.IOException("Gagal membuat folder resource");
+                            parent = child;
+                        }
+                        if (!entry.isDirectory()) {
+                            String leaf = parts[parts.length-1];
+                            if (leaf.isEmpty()) throw new java.io.IOException("Nama file kosong");
+                            DocumentFile dest = parent.findFile(leaf);
+                            if (dest == null) dest = parent.createFile("application/octet-stream", leaf);
+                            if (dest == null || !dest.isFile() || !leaf.equals(dest.getName())) throw new java.io.IOException("Gagal membuka file resource");
+                            try (OutputStream out = getContentResolver().openOutputStream(dest.getUri(), "wt")) {
+                                if (out == null) throw new java.io.IOException("Akses tulis ditolak");
+                                int n;
+                                while ((n = tar.read(buffer)) != -1) {
+                                    out.write(buffer,0,n);
+                                    if (total > 0) {
+                                        int percent = (int)Math.min(99, 100.0 * tar.getBytesRead()/total);
+                                        if (percent != last) { last=percent; runOnUiThread(() -> progress.setProgress(percent)); }
+                                    }
+                                }
+                            }
+                            count++;
+                        }
+                    }
+                }
+                if (count == 0) throw new java.io.IOException("Tidak ada file resource assetpack dalam TAR");
+            } catch (Exception e) { error = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(); }
+            final String result = error == null ? "Import selesai: " + count + " file resource." : "Import gagal; sebagian resource mungkin sudah berubah: " + error;
+            runOnUiThread(() -> {
+                tarImportRunning = false;
+                progress.dismiss();
+                new AlertDialog.Builder(this).setTitle("Import TAR").setMessage(result).setPositiveButton("OK",null).show();
+            });
+        });
+    }
+
     private void chooseLibrary() { chooseTree(pickLibrary); }
 
     private void chooseTree(ActivityResultLauncher<Intent> launcher) {
