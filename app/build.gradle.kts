@@ -36,6 +36,7 @@ android {
 }
 
 dependencies {
+    implementation("org.apache.commons:commons-compress:1.27.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     implementation("androidx.core:core:1.15.0")
