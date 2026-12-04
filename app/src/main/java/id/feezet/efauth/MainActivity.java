@@ -2636,7 +2636,12 @@ public class MainActivity extends AppCompatActivity {
                 appLabel=String.valueOf(getPackageManager().getApplicationLabel(
                         getPackageManager().getApplicationInfo(pkg,0)));
             }catch(Exception ignored){}
-            labels[n]=(pkg.equals(selected) ? "✓ " : "")+appLabel+"\n"+pkg;
+            String version = "";
+            try {
+                String name = getPackageManager().getPackageInfo(pkg, 0).versionName;
+                if (name != null && !name.isEmpty()) version = " • v" + name;
+            } catch (Exception ignored) {}
+            labels[n]=(pkg.equals(selected) ? "✓ " : "")+appLabel+version+"\n"+pkg;
         }
         new NeoDialogBuilder(this)
             .setTitle("PILIH EFOOTBALL CLONE")
